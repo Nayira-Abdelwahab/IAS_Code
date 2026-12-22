@@ -10,3 +10,5 @@ pypdf
 langchain-community
 langchain-huggingface
 sentence-transformers
+langchain-chroma
+
