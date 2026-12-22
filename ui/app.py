@@ -8,6 +8,7 @@ import uuid
 import streamlit as st
 
 from agent.agent import run_agent_with_steps
+from mcp_server.session import restart_session
 from rag.loader import DOCUMENTS_PATH
 from rag.retriever import add_lecture, get_available_lectures
 
@@ -157,6 +158,7 @@ with st.sidebar:
                 # Process and store in ChromaDB
                 with st.spinner(f"Processing {file_name}..."):
                     chunks_count = add_lecture(file_path)
+                    restart_session()  # so the server sees the new lecture
 
                 st.success(
                     f"{file_name} added successfully! "

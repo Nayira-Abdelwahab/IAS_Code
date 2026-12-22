@@ -1,11 +1,8 @@
 import os
-import asyncio
 import time
 import logging
 import re
 import traceback
-
-from contextlib import AsyncExitStack
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
@@ -20,7 +17,7 @@ except ImportError:
 from agent.prompts import SYSTEM_PROMPT
 from agent.memory import memory, DEFAULT_THREAD_ID
 from langchain_google_genai import ChatGoogleGenerativeAI
-from mcp_server.client import get_mcp_tools
+from mcp_server.session import get_shared_tools, run_in_session_loop
 from schemas import AgentResponse, Source
 
 
@@ -228,62 +225,61 @@ async def run_agent_with_steps_async(
     performance = PerformanceCallback()
 
     try:
-        async with AsyncExitStack() as stack:
-            logger.info("\nConnecting to MCP...")
-            mcp_start = time.perf_counter()
-            tools = await get_mcp_tools(stack)
-            mcp_time = time.perf_counter() - mcp_start
-            logger.info(f"MCP connected in {mcp_time:.2f} seconds")
+        logger.info("\nConnecting to MCP...")
+        mcp_start = time.perf_counter()
+        tools = await get_shared_tools()
+        mcp_time = time.perf_counter() - mcp_start
+        logger.info(f"MCP connected in {mcp_time:.2f} seconds")
 
-            agent_start = time.perf_counter()
-            study_agent = create_agent(
-                model=llm,
-                tools=tools,
-                system_prompt=SYSTEM_PROMPT,
-                checkpointer=memory
-            )
-            agent_time = time.perf_counter() - agent_start
+        agent_start = time.perf_counter()
+        study_agent = create_agent(
+            model=llm,
+            tools=tools,
+            system_prompt=SYSTEM_PROMPT,
+            checkpointer=memory
+        )
+        agent_time = time.perf_counter() - agent_start
 
-            request_start = time.perf_counter()
-            result = await study_agent.ainvoke(
-                {"messages": [{"role": "user", "content": user_input}]},
-                config={
-                    "configurable": {"thread_id": thread_id},
-                    "recursion_limit": MAX_ITERATIONS,
-                    "callbacks": [performance],
-                }
-            )
-            request_time = time.perf_counter() - request_start
-
-            response = _extract_text(result["messages"][-1].content)
-
-            if not response.strip():
-                response = "I could not generate an answer. Please rephrase your question."
-
-            total_time = time.perf_counter() - start_time
-
-            logger.info("\n========== PERFORMANCE REPORT ==========")
-            logger.info(f"MCP connection: {mcp_time:.2f} seconds")
-            logger.info(f"Agent creation: {agent_time:.2f} seconds")
-            logger.info(f"Agent execution: {request_time:.2f} seconds")
-            logger.info(f"Total time: {total_time:.2f} seconds")
-            logger.info("========================================")
-            performance.print_report()
-
-            return {
-                "response": response,
-                "structured": _build_structured(response, performance),
-                "steps": performance.steps,
-                "stats": {
-                    "mcp_time": round(mcp_time, 2),
-                    "agent_time": round(request_time, 2),
-                    "total_time": round(total_time, 2),
-                    "model_calls": len(performance.model_times),
-                    "tool_calls": len(performance.tool_times),
-                    "model_errors": performance.model_errors,
-                    "tool_errors": performance.tool_errors,
-                },
+        request_start = time.perf_counter()
+        result = await study_agent.ainvoke(
+            {"messages": [{"role": "user", "content": user_input}]},
+            config={
+                "configurable": {"thread_id": thread_id},
+                "recursion_limit": MAX_ITERATIONS,
+                "callbacks": [performance],
             }
+        )
+        request_time = time.perf_counter() - request_start
+
+        response = _extract_text(result["messages"][-1].content)
+
+        if not response.strip():
+            response = "I could not generate an answer. Please rephrase your question."
+
+        total_time = time.perf_counter() - start_time
+
+        logger.info("\n========== PERFORMANCE REPORT ==========")
+        logger.info(f"MCP connection: {mcp_time:.2f} seconds")
+        logger.info(f"Agent creation: {agent_time:.2f} seconds")
+        logger.info(f"Agent execution: {request_time:.2f} seconds")
+        logger.info(f"Total time: {total_time:.2f} seconds")
+        logger.info("========================================")
+        performance.print_report()
+
+        return {
+            "response": response,
+            "structured": _build_structured(response, performance),
+            "steps": performance.steps,
+            "stats": {
+                "mcp_time": round(mcp_time, 2),
+                "agent_time": round(request_time, 2),
+                "total_time": round(total_time, 2),
+                "model_calls": len(performance.model_times),
+                "tool_calls": len(performance.tool_times),
+                "model_errors": performance.model_errors,
+                "tool_errors": performance.tool_errors,
+            },
+        }
 
     except Exception as error:
         root = _root_cause(error)
@@ -315,8 +311,8 @@ async def run_agent_async(user_input: str, thread_id: str = DEFAULT_THREAD_ID) -
 
 
 def run_agent_with_steps(user_input: str, thread_id: str = DEFAULT_THREAD_ID) -> dict:
-    return asyncio.run(run_agent_with_steps_async(user_input, thread_id))
+    return run_in_session_loop(run_agent_with_steps_async(user_input, thread_id))
 
 
 def run_agent(user_input: str, thread_id: str = DEFAULT_THREAD_ID) -> str:
-    return asyncio.run(run_agent_async(user_input, thread_id))
+    return run_in_session_loop(run_agent_async(user_input, thread_id))
