@@ -1,0 +1,9 @@
+.venv*/
+__pycache__/
+.pytest_cache/
+*.pyc
+.env
+*.log
+*.sqlite*
+.vscode/
+knowledge_base/chroma_db/

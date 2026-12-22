@@ -1,0 +1,96 @@
+# Architecture
+
+## 1. System diagram
+
+```mermaid
+flowchart LR
+    S["Student"] --> UI["Streamlit UI<br/>ui/app.py"]
+    UI -->|"question + thread_id"| AG["LangChain Agent<br/>agent/agent.py"]
+    AG <-->|"reasoning + tool calls"| LLM["Google Gemini"]
+    AG <--> MEM[("Conversation memory<br/>agent/memory.py")]
+    AG <-->|"MCP over stdio"| CL["MCP client<br/>mcp_server/client.py"]
+    CL <--> SV["MCP server<br/>mcp_server/server.py"]
+
+    SV --> T1["search_study_material"]
+    SV --> T2["list_available_lectures"]
+    SV --> T3["calculate_study_time"]
+    SV --> T4["calculate_days_until_exam"]
+    SV --> T5["create_study_plan"]
+
+    T1 --> RET["rag/retriever.py"]
+    T2 --> RET
+    RET <--> DB[("ChromaDB<br/>knowledge_base/chroma_db")]
+    EMB["Embedding model<br/>all-MiniLM-L6-v2"] --> RET
+
+    PDF["Lecture PDFs<br/>knowledge_base/documents"] --> LD["loader.py<br/>load + clean"]
+    LD --> CH["chunking.py<br/>1000 / 200"]
+    CH --> EMB
+    RET -.->|"indexing (offline)"| DB
+
+    AG -->|"answer + sources + tools used + steps"| UI
+```
+
+## 2. Components
+
+| Component | File | Responsibility |
+|---|---|---|
+| UI | `ui/app.py` | Chat interface; shows the answer, the retrieved sources and the agent steps |
+| Agent | `agent/agent.py` | Builds the LangChain agent, runs it with an iteration limit, records the lifecycle, builds the structured response |
+| Prompt | `agent/prompts.py` | System prompt: tool order, source citation, language, error rules |
+| Memory | `agent/memory.py` | Short-term conversation memory per `thread_id` |
+| MCP client | `mcp_server/client.py` | Starts the MCP server (stdio) and loads its tools into LangChain |
+| MCP server | `mcp_server/server.py` | Exposes the 5 tools, logs execution time, turns failures into clear error messages |
+| Tools | `tools/` | Typed, validated tools (see README, section 4) |
+| Schemas | `schemas.py` | Pydantic models for tool outputs and for `AgentResponse` |
+| RAG | `rag/` | Load, clean, chunk, embed, store, retrieve |
+
+## 3. Agent lifecycle
+
+```mermaid
+flowchart TD
+    A["1. Goal intake<br/>student message + memory"] --> B["2. Reason / plan<br/>Gemini picks the next action"]
+    B -->|"needs information or a calculation"| C["3. Select tool and act<br/>MCP tool call"]
+    C --> D["4. Observe<br/>tool result or error message"]
+    D --> E["5. Update memory / state"]
+    E --> B
+    B -->|"enough information"| F["6. Final answer<br/>answer + sources + tools used"]
+    B -->|"10 steps reached"| G["Stop: friendly message<br/>iteration limit"]
+```
+
+## 4. Example run (multi-tool request)
+
+Student: *"My exam is on 2027-01-20, I study 3 hours a day except Fridays. Make me a plan."*
+
+```mermaid
+sequenceDiagram
+    participant S as Student
+    participant A as Agent (Gemini)
+    participant M as MCP server
+    S->>A: exam date, 3 h/day, no Fridays
+    A->>M: list_available_lectures_mcp()
+    M-->>A: 10 lectures
+    A->>M: calculate_days_until_exam_mcp(2027-01-20, ["Friday"])
+    M-->>A: 34 study days
+    A->>M: create_study_plan_mcp(10, 34, 3.0, 20)
+    M-->>A: validated daily schedule
+    A-->>S: schedule + tools used
+```
+
+The numbers in this example are illustrative. The real values depend on the current date and the knowledge base.
+
+## 5. Example run (RAG question)
+
+1. The student asks about a topic from the lectures.
+2. The agent calls `search_study_material_mcp(question)`.
+3. The retriever embeds the question, searches ChromaDB (k = 3) and returns the chunks.
+4. The tool formats each result as `Source: <file>` / `Page: <n>` / `Content: ...`.
+5. The agent writes the answer from those chunks and ends it with a *Sources* list.
+6. `agent.py` extracts the (file, page) pairs from the tool result and returns them as validated `sources`.
+
+## 6. Design decisions
+
+- **One implementation per tool.** The logic lives in `tools/` as LangChain tools; the MCP server only wraps them.
+- **Validated output.** Results are first built as Pydantic models (for example the study plan checks that the scheduled hours match the available hours) and only then converted to text for the agent.
+- **Structured response built in code.** `sources` and `tools_used` come from the recorded tool calls, not from the model, so their format is always valid.
+- **stdio transport.** The simplest MCP transport: the client starts the server as a child process, no network port is needed.
+- **Errors are returned, not raised.** The server returns a clear error message to the agent, so the agent can correct the input or explain the problem to the student.
