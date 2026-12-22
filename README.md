@@ -68,7 +68,7 @@ pip install -r requirements.txt
 Create a file named `.env` in the project root:
 
 ```env
-GOOGLE_API_KEY=your_gemini_api_key_here
+GOOGLE_API_KEY=ask_developers
 ```
 
 | Variable | Required | Default | Description |
